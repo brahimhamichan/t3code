@@ -1,5 +1,6 @@
 import type { LegendListRef } from "@legendapp/list/react";
 import type { AssistantCitation, MessageId, ScopedThreadRef } from "@t3tools/contracts";
+import { htmlRenderRevealAnnotationMessage } from "@t3tools/shared/htmlRender";
 import { msg } from "gt-react";
 import { useEffect, useRef, type ReactNode, type RefObject } from "react";
 import {
@@ -112,11 +113,13 @@ function observeAssistantCitationSource({
   itemKey,
   request,
   list,
+  framed,
 }: {
   root: HTMLElement;
   itemKey: string;
   request: AssistantCitationTarget;
   list: LegendListRef;
+  framed: boolean;
 }) {
   const activation = request.activationRef.current;
   if (activation.dismissed) return;
@@ -220,7 +223,10 @@ function observeAssistantCitationSource({
       ) {
         root.focus({ preventScroll: true });
       }
-      if (!range) {
+      const frameWindow = framed ? root.querySelector("iframe")?.contentWindow : null;
+      if (!range && frameWindow) {
+        frameWindow.postMessage(htmlRenderRevealAnnotationMessage(request.citation.text), "*");
+      } else if (!range) {
         toastManager.add({
           type: "warning",
           title: m(msg("The quoted text has changed")),
@@ -354,6 +360,7 @@ export function AssistantCitationSource({
   itemKey,
   request,
   listRef,
+  framed = false,
   children,
 }: {
   messageId: MessageId;
@@ -361,6 +368,8 @@ export function AssistantCitationSource({
   itemKey: string;
   request: AssistantCitationTarget | null;
   listRef: RefObject<LegendListRef | null>;
+  /** The quote lives in an HTML render frame the host cannot search, so the frame selects it. */
+  framed?: boolean;
   children: ReactNode;
 }) {
   const rootRef = useRef<HTMLDivElement>(null);
@@ -369,8 +378,8 @@ export function AssistantCitationSource({
     const root = rootRef.current;
     const list = listRef.current;
     if (!root || !list || !request || request.citation.messageId !== messageId) return;
-    return observeAssistantCitationSource({ root, itemKey, request, list });
-  }, [itemKey, listRef, messageId, request]);
+    return observeAssistantCitationSource({ root, itemKey, request, list, framed });
+  }, [framed, itemKey, listRef, messageId, request]);
 
   return (
     <div

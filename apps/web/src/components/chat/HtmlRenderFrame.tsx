@@ -1,4 +1,4 @@
-import type { EnvironmentId, ScopedThreadRef } from "@t3tools/contracts";
+import type { EnvironmentId, MessageId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   HTML_RENDER_FULLSCREEN_PARAM,
@@ -8,7 +8,7 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { T, useGT, Var } from "gt-react";
 import { Maximize2Icon } from "lucide-react";
-import { useEffect, useState } from "react";
+import { use, useEffect, useState } from "react";
 
 import { useAssetUrlRefresh } from "~/assets/assetUrls";
 import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
@@ -16,7 +16,9 @@ import { useLongLivedAssetUrl } from "~/assets/longLivedAssetUrls";
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { HtmlRenderAnnotationContext } from "./HtmlRenderAnnotationToolbar";
 import { HtmlRenderDialog } from "./HtmlRenderDialog";
+import { PickElementButton } from "./HtmlRenderPickElementButton";
 import { observeResize } from "~/lib/observeResize";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 
@@ -40,8 +42,12 @@ export function HtmlRenderFrame(props: {
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef: ScopedThreadRef | undefined;
   readonly onFullscreenChange?: (fullscreen: boolean) => void;
+  readonly citationMessageId?: MessageId | undefined;
 }) {
   const gt = useGT();
+  const annotatable =
+    use(HtmlRenderAnnotationContext) !== null && props.citationMessageId !== undefined;
+  const [pickElement, setPickElement] = useState(false);
   const { attachmentId, title } = props.htmlRender;
   const [width, setWidth] = useState(HTML_RENDER_COLUMN_WIDTH);
   const observeBox = (box: HTMLDivElement) => {
@@ -99,8 +105,17 @@ export function HtmlRenderFrame(props: {
               setContentHeight(height);
             }}
             onFullscreenChange={onFullscreenChange}
+            citationMessageId={props.citationMessageId}
+            pickElement={pickElement}
+            onPickElementEnd={() => setPickElement(false)}
           />
-          <div className="absolute end-2 top-2 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 pointer-coarse:opacity-100">
+          <div
+            className="absolute end-2 top-2 z-10 flex gap-1 opacity-0 transition-opacity duration-150 focus-within:opacity-100 group-hover/html-render:opacity-100 data-picking:opacity-100 pointer-coarse:opacity-100"
+            data-picking={pickElement ? "" : undefined}
+          >
+            {annotatable ? (
+              <PickElementButton active={pickElement} onActiveChange={setPickElement} />
+            ) : null}
             <SharedTooltipTrigger
               render={
                 <Button
@@ -140,6 +155,7 @@ export function HtmlRenderFrame(props: {
               src={expandedSrc}
               htmlRender={props.htmlRender}
               threadRef={props.threadRef}
+              citationMessageId={props.citationMessageId}
               onClose={() => setExpandedSrc(null)}
             />
           ) : null}
