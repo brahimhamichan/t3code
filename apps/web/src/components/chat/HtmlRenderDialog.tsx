@@ -1,4 +1,4 @@
-import type { ScopedThreadRef } from "@t3tools/contracts";
+import type { MessageId, ScopedThreadRef } from "@t3tools/contracts";
 import {
   HTML_RENDER_COLUMN_WIDTH,
   htmlRenderFrameHeight,
@@ -6,21 +6,27 @@ import {
 } from "@t3tools/shared/htmlRender";
 import { useGT } from "gt-react";
 import { MinusIcon, PlusIcon, XIcon } from "lucide-react";
-import { useRef, useState } from "react";
+import { use, useRef, useState } from "react";
 
 import { observeResize } from "~/lib/observeResize";
 
 import { HtmlRenderDocument } from "../files/BrowserDocumentFrame";
 import { Button } from "../ui/button";
 import { Dialog, DialogPopup, DialogTitle } from "../ui/dialog";
+import { HtmlRenderAnnotationContext } from "./HtmlRenderAnnotationToolbar";
+import { PickElementButton } from "./HtmlRenderPickElementButton";
 
 export function HtmlRenderDialog(props: {
   readonly src: string;
   readonly htmlRender: HtmlRenderReference;
   readonly threadRef?: ScopedThreadRef | undefined;
+  readonly citationMessageId?: MessageId | undefined;
   readonly onClose: () => void;
 }) {
   const gt = useGT();
+  const annotatable =
+    use(HtmlRenderAnnotationContext) !== null && props.citationMessageId !== undefined;
+  const [pickElement, setPickElement] = useState(false);
   const { title } = props.htmlRender;
   const [zoom, setZoom] = useState(1);
   const previewRef = useRef<HTMLIFrameElement>(null);
@@ -60,7 +66,8 @@ export function HtmlRenderDialog(props: {
           </Button>
           <div className="max-h-[min(86vh,calc(100vh-160px))] overflow-y-auto overscroll-contain rounded-lg bg-background p-4 shadow-2xl ring-1 ring-border/70">
             <div ref={measureBox}>
-              <div style={{ zoom, height }}>
+              {/* Positioned so the selection actions scroll and zoom with the page. */}
+              <div className="relative" style={{ zoom, height }}>
                 <HtmlRenderDocument
                   frameRef={previewRef}
                   src={props.src}
@@ -69,6 +76,11 @@ export function HtmlRenderDialog(props: {
                   className="block size-full outline-none"
                   onContentHeight={setContentHeight}
                   onUnhandledEscape={props.onClose}
+                  citationMessageId={props.citationMessageId}
+                  pickElement={pickElement}
+                  onPickElementEnd={() => setPickElement(false)}
+                  // The composer sits behind this modal dialog.
+                  onBeforeAnnotationAction={props.onClose}
                 />
               </div>
             </div>
@@ -76,6 +88,13 @@ export function HtmlRenderDialog(props: {
           <div className="mt-2 flex min-w-0 items-center justify-center gap-3 text-xs text-white/80">
             <span className="truncate">{title}</span>
             <div className="flex shrink-0 items-center gap-1">
+              {annotatable ? (
+                <PickElementButton
+                  active={pickElement}
+                  onActiveChange={setPickElement}
+                  variant="overlay"
+                />
+              ) : null}
               <Button
                 aria-label={gt`Zoom out`}
                 size="icon-sm"

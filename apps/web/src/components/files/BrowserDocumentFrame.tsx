@@ -2,6 +2,7 @@ import { useAtomValue } from "@effect/atom-react";
 import {
   type KeybindingCommand,
   type KeybindingShortcut,
+  type MessageId,
   MODEL_PICKER_JUMP_KEYBINDING_COMMANDS,
   type ScopedThreadRef,
   THREAD_JUMP_KEYBINDING_COMMANDS,
@@ -11,12 +12,17 @@ import {
   filePreviewRestoreScrollMessage,
   isFilePreviewScrollRestored,
   readFilePreviewScroll,
+  type HtmlRenderAnnotation,
   type HtmlRenderShortcut,
+  HTML_RENDER_ANNOTATE_PARAM,
+  HTML_RENDER_CLEAR_ANNOTATION_MESSAGE,
+  htmlRenderPickElementMessage,
   htmlRenderShortcutsMessage,
   HTML_RENDER_CONTAIN_SCROLL_FRAGMENT,
   htmlRenderThemeFragment,
   htmlRenderThemeMessage,
   htmlRenderResult,
+  readHtmlRenderAnnotation,
   readHtmlRenderContentHeight,
   readHtmlRenderImageRequest,
   readHtmlRenderKeyDown,
@@ -31,6 +37,7 @@ import {
   lazy,
   type ReactNode,
   Suspense,
+  use,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -43,6 +50,10 @@ import type { PdfViewState } from "./PdfViewer";
 
 import { useOpenLink } from "~/browser/useOpenLink";
 import { ExpandedImageDialog } from "~/components/chat/ExpandedImageDialog";
+import {
+  HtmlRenderAnnotationContext,
+  HtmlRenderAnnotationToolbar,
+} from "~/components/chat/HtmlRenderAnnotationToolbar";
 import type { ExpandedImagePreview } from "~/components/chat/ExpandedImagePreview";
 import { useHtmlRenderTheme } from "~/hooks/useHtmlRenderTheme";
 import { shortcutConflictKey } from "~/keybindings";
@@ -318,14 +329,36 @@ export function HtmlRenderDocument(props: {
   readonly containScroll?: boolean | undefined;
   /** Reports fullscreen changes so virtualized rows can stay mounted. */
   readonly onFullscreenChange?: ((fullscreen: boolean) => void) | undefined;
+  /** The timeline row the page belongs to; with annotation actions in context, the reader can cite the page. */
+  readonly citationMessageId?: MessageId | undefined;
+  /** Asks the page to let the reader pick an element; `onPickElementEnd` reports a pick or cancel. */
+  readonly pickElement?: boolean | undefined;
+  readonly onPickElementEnd?: (() => void) | undefined;
+  readonly onBeforeAnnotationAction?: (() => void) | undefined;
 }) {
   const theme = useHtmlRenderTheme();
   const internalFrameRef = useRef<HTMLIFrameElement>(null);
   const frameRef = props.frameRef ?? internalFrameRef;
-  const [src] = useState(
-    () =>
-      `${props.src.split("#", 1)[0]}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`,
-  );
+  const annotationActions = use(HtmlRenderAnnotationContext);
+  const citationMessageId = annotationActions ? props.citationMessageId : undefined;
+  const [src] = useState(() => {
+    const base = props.src.split("#", 1)[0]!;
+    const url =
+      citationMessageId === undefined
+        ? base
+        : `${base}${base.includes("?") ? "&" : "?"}${HTML_RENDER_ANNOTATE_PARAM}`;
+    return `${url}${htmlRenderThemeFragment(theme)}${props.containScroll ? HTML_RENDER_CONTAIN_SCROLL_FRAGMENT : ""}`;
+  });
+  const [annotation, setAnnotation] = useState<HtmlRenderAnnotation | null>(null);
+  const pickElement = props.pickElement === true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- tells the sandboxed page to start or stop element picking
+  useEffect(() => {
+    frameRef.current?.contentWindow?.postMessage(htmlRenderPickElementMessage(pickElement), "*");
+  }, [frameRef, pickElement]);
+  const dismissAnnotation = () => {
+    setAnnotation(null);
+    frameRef.current?.contentWindow?.postMessage(HTML_RENDER_CLEAR_ANNOTATION_MESSAGE, "*");
+  };
   const [loaded, setLoaded] = useState(false);
   const [expandedImage, setExpandedImage] = useState<ExpandedImagePreview | null>(null);
   const postTheme = () => {
@@ -424,6 +457,16 @@ export function HtmlRenderDocument(props: {
       props.onContentHeight?.(height);
       return;
     }
+    const reported =
+      citationMessageId === undefined ? undefined : readHtmlRenderAnnotation(event.data);
+    if (reported !== undefined) {
+      // A pick swallows the press that would focus the frame; a selection takes focus first.
+      if (reported === null || pickElement || frame.ownerDocument.activeElement === frame) {
+        setAnnotation(reported);
+      }
+      if (pickElement) props.onPickElementEnd?.();
+      return;
+    }
     if (frame.ownerDocument.activeElement !== frame) return;
     const key = readHtmlRenderKeyDown(event.data);
     // Escape does not grant transient user activation.
@@ -489,11 +532,23 @@ export function HtmlRenderDocument(props: {
           // Covers a theme change that landed while the page was loading.
           postTheme();
           postShortcuts();
+          if (pickElement)
+            frame.contentWindow?.postMessage(htmlRenderPickElementMessage(true), "*");
         }}
         // Match the blank document's scheme to avoid dark-mode white flashes, then follow the app after load.
         className={cn("border-0 scheme-light", props.className)}
         style={loaded ? { colorScheme: theme.appearance } : undefined}
       />
+      {annotationActions && citationMessageId !== undefined ? (
+        <HtmlRenderAnnotationToolbar
+          frameRef={frameRef}
+          annotation={annotation}
+          actions={annotationActions}
+          messageId={citationMessageId}
+          onDismiss={dismissAnnotation}
+          onBeforeAction={props.onBeforeAnnotationAction}
+        />
+      ) : null}
       {expandedImage !== null ? (
         <ExpandedImageDialog preview={expandedImage} onClose={() => setExpandedImage(null)} />
       ) : null}

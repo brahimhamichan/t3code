@@ -1,3 +1,4 @@
+import { ASSISTANT_CITATION_MAX_TEXT_LENGTH } from "@t3tools/contracts";
 import {
   T3_CODE_DARK_THEME_COLORS,
   T3_CODE_LIGHT_THEME_COLORS,
@@ -306,6 +307,224 @@ if (window.parent !== window) {
   }, true);
 }
 </script>`;
+
+/** Asks the server to append `HTML_RENDER_ANNOTATE_SCRIPT`, so published pages need no new bootstrap. */
+export const HTML_RENDER_ANNOTATE_PARAM = "t3-annotate";
+const ANNOTATION_METHOD = "t3/notifications/annotation";
+const PICK_ELEMENT_METHOD = "t3/annotation/pick-element";
+const CLEAR_ANNOTATION_METHOD = "t3/annotation/clear";
+const REVEAL_ANNOTATION_METHOD = "t3/annotation/reveal";
+// One past the citation limit, so the host can tell an over-long selection from a fitting one.
+const ANNOTATION_TEXT_LIMIT = ASSISTANT_CITATION_MAX_TEXT_LENGTH + 1;
+const ANNOTATION_ELEMENT_HTML_LIMIT = 2_000;
+const ANNOTATION_CONTEXT_LENGTH = 64;
+const PICK_OUTLINE_CSS =
+  "position:fixed;z-index:2147483647;pointer-events:none;box-sizing:border-box;border:2px solid #3b82f6;border-radius:3px;background:rgb(59 130 246/.12);";
+
+// Reports the reader's text selection, or an element picked while the host asks for one, with its
+// box in the page's viewport. A null report clears the host's actions and ends picking.
+export const HTML_RENDER_ANNOTATE_SCRIPT = `<script>
+(() => {
+  const host = window.parent;
+  if (host === window) return;
+  const post = (params) => host.postMessage({ jsonrpc: "2.0", method: ${JSON.stringify(ANNOTATION_METHOD)}, params }, "*");
+  const box = (r) => ({ x: r.left, y: r.top, width: r.width, height: r.height });
+  let pressed = false, timer = 0, shown = false, picking = false, outline = null, cursor = null;
+  const pageText = () => {
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+      acceptNode: (node) => node.parentElement?.closest("script, style, template") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+    });
+    const nodes = [];
+    for (let node; (node = walker.nextNode()); ) nodes.push(node);
+    return nodes;
+  };
+  // Page text beside the selection, skipping scripts such as this one.
+  const around = (range, before) => {
+    let text = "";
+    for (const node of pageText()) {
+      const position = range.comparePoint(node, 0);
+      if (before) {
+        if (node === range.startContainer) { text += node.data.slice(0, range.startOffset); break; }
+        if (position >= 0) break;
+        text = (text + node.data).slice(-${ANNOTATION_CONTEXT_LENGTH});
+      } else if (node === range.endContainer) {
+        text += node.data.slice(range.endOffset);
+      } else if (position > 0) {
+        text += node.data;
+        if (text.length >= ${ANNOTATION_CONTEXT_LENGTH}) break;
+      }
+    }
+    return before ? text.slice(-${ANNOTATION_CONTEXT_LENGTH}) : text.slice(0, ${ANNOTATION_CONTEXT_LENGTH});
+  };
+  const report = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      if (pressed || picking) return;
+      const selection = getSelection();
+      const range = selection && selection.rangeCount === 1 && !selection.isCollapsed ? selection.getRangeAt(0) : null;
+      const text = range ? selection.toString() : "";
+      if (!range || !text.trim() || !document.body) {
+        if (shown) { shown = false; post(null); }
+        return;
+      }
+      shown = true;
+      post({ kind: "text", text: text.slice(0, ${ANNOTATION_TEXT_LIMIT}), before: around(range, true), after: around(range, false), rect: box(range.getBoundingClientRect()) });
+    }, 80);
+  };
+  // Finds the quote ignoring whitespace, which a selection reads differently from the DOM, and selects it.
+  const reveal = (quote) => {
+    const needle = quote.replace(/\\s+/g, "");
+    if (!needle || !document.body) return;
+    const points = [];
+    let flat = "";
+    for (const node of pageText()) {
+      for (let index = 0; index < node.data.length; index++) {
+        if (/\\s/.test(node.data[index])) continue;
+        flat += node.data[index];
+        points.push([node, index]);
+      }
+    }
+    const at = flat.indexOf(needle);
+    if (at < 0) return;
+    const [endNode, endIndex] = points[at + needle.length - 1];
+    const range = document.createRange();
+    range.setStart(...points[at]);
+    range.setEnd(endNode, endIndex + 1);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+  };
+  const stopPicking = () => {
+    picking = false;
+    outline?.remove();
+    cursor?.remove();
+    outline = cursor = null;
+  };
+  const target = (event) => {
+    const node = event.composedPath()[0];
+    return node instanceof Element && node !== document.documentElement && node !== outline ? node : null;
+  };
+  const swallow = (event) => {
+    if (!picking || !event.isTrusted) return false;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    return true;
+  };
+  addEventListener("pointermove", (event) => {
+    const element = picking && target(event);
+    if (!element) return;
+    const r = element.getBoundingClientRect();
+    outline.style.cssText = ${JSON.stringify(PICK_OUTLINE_CSS)} + "left:" + r.left + "px;top:" + r.top + "px;width:" + r.width + "px;height:" + r.height + "px";
+  }, true);
+  for (const type of ["pointerdown", "mousedown", "pointerup", "mouseup", "dblclick", "auxclick", "contextmenu"]) {
+    addEventListener(type, swallow, true);
+  }
+  addEventListener("click", (event) => {
+    if (!swallow(event)) return;
+    const element = target(event);
+    stopPicking();
+    if (!element) return post(null);
+    const html = element.outerHTML;
+    shown = true;
+    post({ kind: "element", text: html.length > ${ANNOTATION_ELEMENT_HTML_LIMIT} ? html.slice(0, ${ANNOTATION_ELEMENT_HTML_LIMIT}) + "…" : html, rect: box(element.getBoundingClientRect()) });
+  }, true);
+  addEventListener("keydown", (event) => {
+    if (event.key !== "Escape" || !swallow(event)) return;
+    stopPicking();
+    post(null);
+  }, true);
+  addEventListener("pointerdown", () => { if (!picking) pressed = true; }, true);
+  for (const type of ["pointerup", "pointercancel"]) {
+    addEventListener(type, () => { pressed = false; report(); }, true);
+  }
+  document.addEventListener("selectionchange", report);
+  addEventListener("scroll", () => { if (shown) report(); }, { capture: true, passive: true });
+  addEventListener("message", (event) => {
+    const data = event.data;
+    if (event.source !== host || !data || data.jsonrpc !== "2.0") return;
+    if (data.method === ${JSON.stringify(CLEAR_ANNOTATION_METHOD)}) {
+      shown = false;
+      getSelection()?.removeAllRanges();
+    } else if (data.method === ${JSON.stringify(REVEAL_ANNOTATION_METHOD)}) {
+      if (typeof data.params?.text === "string") reveal(data.params.text);
+    } else if (data.method === ${JSON.stringify(PICK_ELEMENT_METHOD)}) {
+      stopPicking();
+      if (!data.params?.active) return;
+      picking = true;
+      shown = false;
+      getSelection()?.removeAllRanges();
+      outline = document.createElement("div");
+      outline.style.cssText = ${JSON.stringify(PICK_OUTLINE_CSS)} + "display:none";
+      cursor = document.createElement("style");
+      cursor.textContent = "*{cursor:crosshair!important}";
+      document.documentElement.append(outline, cursor);
+    }
+  });
+})();
+</script>`;
+
+interface HtmlRenderAnnotationRect {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+/** Text the reader selected in a page, or the markup of an element they picked. */
+export type HtmlRenderAnnotation =
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      /** Page text just before and after the selection, for the citation's context. */
+      readonly before: string;
+      readonly after: string;
+      readonly rect: HtmlRenderAnnotationRect;
+    }
+  | { readonly kind: "element"; readonly text: string; readonly rect: HtmlRenderAnnotationRect };
+
+function readAnnotationRect(value: unknown): HtmlRenderAnnotationRect | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  const { x, y, width, height } = value as Record<string, unknown>;
+  return [x, y, width, height].every((part) => typeof part === "number" && Number.isFinite(part))
+    ? { x: x as number, y: y as number, width: width as number, height: height as number }
+    : undefined;
+}
+
+/** A report from `HTML_RENDER_ANNOTATE_SCRIPT`: an annotation, null to clear, or undefined for other messages. */
+export function readHtmlRenderAnnotation(data: unknown): HtmlRenderAnnotation | null | undefined {
+  if (typeof data !== "object" || data === null) return undefined;
+  const { jsonrpc, method, params } = data as Record<string, unknown>;
+  if (jsonrpc !== "2.0" || method !== ANNOTATION_METHOD) return undefined;
+  if (params === null) return null;
+  if (typeof params !== "object") return undefined;
+  const { kind, text, before, after, rect } = params as Record<string, unknown>;
+  const box = readAnnotationRect(rect);
+  if (typeof text !== "string" || text.length > ANNOTATION_TEXT_LIMIT + 1 || box === undefined) {
+    return undefined;
+  }
+  if (kind === "element") return { kind, text, rect: box };
+  if (kind !== "text" || typeof before !== "string" || typeof after !== "string") return undefined;
+  return {
+    kind,
+    text,
+    before: before.slice(-ANNOTATION_CONTEXT_LENGTH),
+    after: after.slice(0, ANNOTATION_CONTEXT_LENGTH),
+    rect: box,
+  };
+}
+
+export function htmlRenderPickElementMessage(active: boolean) {
+  return { jsonrpc: "2.0", method: PICK_ELEMENT_METHOD, params: { active } } as const;
+}
+
+/** Selects a cited quote in the page, so a citation link can show where it came from. */
+export function htmlRenderRevealAnnotationMessage(text: string) {
+  return { jsonrpc: "2.0", method: REVEAL_ANNOTATION_METHOD, params: { text } } as const;
+}
+
+export const HTML_RENDER_CLEAR_ANNOTATION_MESSAGE = {
+  jsonrpc: "2.0",
+  method: CLEAR_ANNOTATION_METHOD,
+} as const;
 
 export function readHtmlRenderContentHeight(data: unknown): number | undefined {
   if (typeof data !== "object" || data === null) return undefined;
